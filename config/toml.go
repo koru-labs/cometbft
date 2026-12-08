@@ -616,6 +616,17 @@ block_time_tolerance = "{{ .Consensus.BlockTimeTolerance }}"
 # reindex events in the command-line tool.
 discard_abci_responses = {{ .Storage.DiscardABCIResponses}}
 
+# Compact the block store's pruned height ranges in the background while the
+# node runs. Without it, the space of pruned blocks is only given back by
+# "cometbft experimental-compact-goleveldb" with the node stopped. Only matters
+# when the application prunes blocks (returns a retain height).
+compact = {{ .Storage.Compact }}
+
+# Number of pruned heights that starts a background compaction run. Each run
+# compacts the pruned ranges in chunks of 1000 heights, with a short pause
+# between chunks.
+compaction_interval = {{ .Storage.CompactionInterval }}
+
 #######################################################
 ###   Transaction Indexer Configuration Options     ###
 #######################################################

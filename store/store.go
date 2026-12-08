@@ -12,6 +12,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/cometbft/cometbft/evidence"
+	"github.com/cometbft/cometbft/libs/log"
 	cmtsync "github.com/cometbft/cometbft/libs/sync"
 	cmtstore "github.com/cometbft/cometbft/proto/tendermint/store"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -57,23 +58,63 @@ type BlockStore struct {
 	mtx    cmtsync.RWMutex
 	base   int64
 	height int64
+	// headerBase: no H:, C: or EC: key exists below it (see prune.go).
+	// 0 means "same as base".
+	headerBase int64
+
+	// compactor compacts pruned ranges in the background; nil when off.
+	compactor *compactor
 
 	seenCommitCache          *lru.Cache[int64, *types.Commit]
 	blockCommitCache         *lru.Cache[int64, *types.Commit]
 	blockExtendedCommitCache *lru.Cache[int64, *types.ExtendedCommit]
 }
 
+// BlockStoreOption configures a BlockStore.
+type BlockStoreOption func(*BlockStore)
+
+// WithCompaction turns on background compaction of pruned height ranges.
+// interval is the number of pruned heights that starts a compaction run;
+// 0 means the default (1000).
+func WithCompaction(enabled bool, interval int64) BlockStoreOption {
+	return func(bs *BlockStore) {
+		if enabled {
+			bs.compactor = newCompactor(bs.db, interval)
+		}
+	}
+}
+
 // NewBlockStore returns a new BlockStore with the given DB,
 // initialized to the last height that was committed to the DB.
-func NewBlockStore(db dbm.DB) *BlockStore {
+func NewBlockStore(db dbm.DB, options ...BlockStoreOption) *BlockStore {
 	bs := LoadBlockStoreState(db)
 	bStore := &BlockStore{
 		base:   bs.Base,
 		height: bs.Height,
 		db:     db,
 	}
+	if hb, found := loadHeaderBase(db); found {
+		bStore.headerBase = hb
+	} else if bs.Base > 0 {
+		// Written by a binary without the header sweep: find the headers and
+		// commits it left below base, so the sweep deletes them.
+		bStore.headerBase = findLowestHeader(db, bs.Base)
+		if err := db.SetSync(headerBaseKey, encodeHeight(bStore.headerBase)); err != nil {
+			panic(err)
+		}
+	}
+	for _, option := range options {
+		option(bStore)
+	}
 	bStore.addCaches()
 	return bStore
+}
+
+// SetLogger sets the logger of the background compaction.
+func (bs *BlockStore) SetLogger(l log.Logger) {
+	if bs.compactor != nil {
+		bs.compactor.setLogger(l)
+	}
 }
 
 func (bs *BlockStore) addCaches() {
@@ -366,23 +407,46 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 		return 0, -1, fmt.Errorf("cannot prune beyond the latest height %v", bs.height)
 	}
 	base := bs.base
+	oldHeaderBase := bs.headerBase
 	bs.mtx.RUnlock()
 	if height < base {
 		return 0, -1, fmt.Errorf("cannot prune to height %v, it is lower than base height %v",
 			height, base)
 	}
+	if oldHeaderBase == 0 || oldHeaderBase > base {
+		oldHeaderBase = base
+	}
 
 	pruned := uint64(0)
 	batch := bs.db.NewBatch()
 	defer batch.Close()
-	flush := func(batch dbm.Batch, base int64) error {
+	flush := func(batch dbm.Batch, base, headerBase int64) error {
 		// We can't trust batches to be atomic, so update base first to make sure no one
 		// tries to access missing blocks.
 		bs.mtx.Lock()
 		defer batch.Close()
 		defer bs.mtx.Unlock()
 		bs.base = base
+		bs.headerBase = headerBase
 		return bs.saveStateAndWriteDB(batch, "failed to prune")
+	}
+
+	// Sweep the headers and commits kept below base for evidence, oldest
+	// first: delete those whose evidence age has passed. Ages only shrink as
+	// the height grows, so the first one still needed ends the sweep.
+	headerBase := oldHeaderBase
+	for budget := headerSweepBudget; headerBase < base && budget > 0; budget-- {
+		h := headerBase
+		meta := bs.LoadBlockMeta(h)
+		if meta != nil {
+			if !evidence.IsEvidenceExpired(state.LastBlockHeight, state.LastBlockTime, h, meta.Header.Time, state.ConsensusParams.Evidence) {
+				break
+			}
+			if err := bs.deleteHeaderAndCommit(batch, h); err != nil {
+				return 0, -1, err
+			}
+		}
+		headerBase = h + 1 // a missing header is a hole: step over it
 	}
 
 	evidencePoint := height
@@ -390,6 +454,9 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 
 		meta := bs.LoadBlockMeta(h)
 		if meta == nil { // assume already deleted
+			if headerBase == h {
+				headerBase = h + 1
+			}
 			continue
 		}
 
@@ -432,10 +499,15 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 			}
 		}
 		pruned++
+		// Nothing below h+1 has a header left if the sweep reached base and
+		// this height's header went too.
+		if headerBase == h && h < evidencePoint {
+			headerBase = h + 1
+		}
 
 		// flush every 1000 blocks to avoid batches becoming too large
 		if pruned%1000 == 0 && pruned > 0 {
-			err := flush(batch, h)
+			err := flush(batch, h, min(headerBase, h))
 			if err != nil {
 				return 0, -1, err
 			}
@@ -444,11 +516,26 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 		}
 	}
 
-	err := flush(batch, height)
+	err := flush(batch, height, headerBase)
 	if err != nil {
 		return 0, -1, err
 	}
+	if bs.compactor != nil {
+		bs.compactor.notify(base, height, oldHeaderBase, headerBase)
+	}
 	return pruned, evidencePoint, nil
+}
+
+// deleteHeaderAndCommit deletes what pruning keeps for evidence.
+func (bs *BlockStore) deleteHeaderAndCommit(batch dbm.Batch, h int64) error {
+	for _, key := range [][]byte{calcBlockMetaKey(h), calcBlockCommitKey(h), calcExtCommitKey(h)} {
+		if err := batch.Delete(key); err != nil {
+			return err
+		}
+	}
+	bs.blockCommitCache.Remove(h)
+	bs.blockExtendedCommitCache.Remove(h)
+	return nil
 }
 
 // SaveBlock persists the given block, blockParts, and seenCommit to the underlying db.
@@ -616,6 +703,13 @@ func (bs *BlockStore) saveStateAndWriteDB(batch dbm.Batch, errMsg string) error 
 		Height: bs.height,
 	}
 	SaveBlockStoreStateBatch(&bss, batch)
+	headerBase := bs.headerBase
+	if headerBase == 0 || headerBase > bs.base {
+		headerBase = bs.base
+	}
+	if err := batch.Set(headerBaseKey, encodeHeight(headerBase)); err != nil {
+		return fmt.Errorf("error writing header base %q: %w", errMsg, err)
+	}
 
 	err := batch.WriteSync()
 	if err != nil {
@@ -636,6 +730,9 @@ func (bs *BlockStore) SaveSeenCommit(height int64, seenCommit *types.Commit) err
 }
 
 func (bs *BlockStore) Close() error {
+	if bs.compactor != nil {
+		bs.compactor.stop()
+	}
 	return bs.db.Close()
 }
 

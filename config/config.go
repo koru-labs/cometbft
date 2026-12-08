@@ -161,6 +161,9 @@ func (cfg *Config) ValidateBasic() error {
 	if err := cfg.Consensus.ValidateBasic(); err != nil {
 		return ErrInSection{Section: "consensus", Err: err}
 	}
+	if err := cfg.Storage.ValidateBasic(); err != nil {
+		return ErrInSection{Section: "storage", Err: err}
+	}
 	if err := cfg.Instrumentation.ValidateBasic(); err != nil {
 		return ErrInSection{Section: "instrumentation", Err: err}
 	}
@@ -1410,6 +1413,23 @@ type StorageConfig struct {
 	// required for `/block_results` RPC queries, and to reindex events in the
 	// command-line tool.
 	DiscardABCIResponses bool `mapstructure:"discard_abci_responses"`
+
+	// Compact compacts the block store's pruned height ranges in the
+	// background while the node runs, so the space of pruned blocks is given
+	// back. Only matters when the application prunes (retain height).
+	Compact bool `mapstructure:"compact"`
+
+	// CompactionInterval is the number of pruned heights that starts a
+	// background compaction run.
+	CompactionInterval int64 `mapstructure:"compaction_interval"`
+}
+
+// ValidateBasic performs basic validation.
+func (cfg *StorageConfig) ValidateBasic() error {
+	if cfg.CompactionInterval < 0 {
+		return cmterrors.ErrNegativeField{Field: "compaction_interval"}
+	}
+	return nil
 }
 
 // DefaultStorageConfig returns the default configuration options relating to
@@ -1417,6 +1437,8 @@ type StorageConfig struct {
 func DefaultStorageConfig() *StorageConfig {
 	return &StorageConfig{
 		DiscardABCIResponses: false,
+		Compact:              true,
+		CompactionInterval:   1000,
 	}
 }
 

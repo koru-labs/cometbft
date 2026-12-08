@@ -521,7 +521,7 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 		return 0, -1, err
 	}
 	if bs.compactor != nil {
-		bs.compactor.notify(base, height, oldHeaderBase, headerBase)
+		bs.compactor.notify(base, height, oldHeaderBase, headerBase, bs.Height())
 	}
 	return pruned, evidencePoint, nil
 }

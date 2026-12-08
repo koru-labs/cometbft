@@ -294,12 +294,16 @@ func TestCompactionCoversPrunedRanges(t *testing.T) {
 	waitIdle(t, bs)
 
 	// Everything below 1200 has expired, so headers go with the bodies.
+	// Heights 1..999 have fewer digits than the live ones (1200..1500), so
+	// their key ranges also hold live keys ("P:1" < "P:1300:0" < "P:9") and
+	// are skipped; 1000..1199 is compacted.
 	require.EqualValues(t, 1200, bs.headerBase)
-	covered(t, rdb.callsFor("P:"), "P:", ":", 1, 1200)
-	covered(t, rdb.callsFor("SC:"), "SC:", "", 1, 1200)
-	covered(t, rdb.callsFor("H:"), "H:", "", 1, 1200)
-	covered(t, rdb.callsFor("C:"), "C:", "", 1, 1200)
-	covered(t, rdb.callsFor("EC:"), "EC:", "", 1, 1200)
+	covered(t, rdb.callsFor("P:"), "P:", ":", 1000, 1200)
+	covered(t, rdb.callsFor("SC:"), "SC:", "", 1000, 1200)
+	covered(t, rdb.callsFor("H:"), "H:", "", 1000, 1200)
+	covered(t, rdb.callsFor("C:"), "C:", "", 1000, 1200)
+	covered(t, rdb.callsFor("EC:"), "EC:", "", 1000, 1200)
+	noLiveKeys(t, rdb, 1200, 1500)
 
 	// The cursor is saved: a reopened store only compacts what is new.
 	require.NoError(t, bs.Close())
@@ -315,6 +319,71 @@ func TestCompactionCoversPrunedRanges(t *testing.T) {
 		assert.GreaterOrEqual(t, c.start, "P:1200:", "recompacted %q", c.start)
 	}
 	covered(t, rdb2.callsFor("P:"), "P:", ":", 1200, 1300)
+	noLiveKeys(t, rdb2, 1300, 1500)
+}
+
+// noLiveKeys checks that no compacted range holds a key of a height in
+// [from, to]: compacting a range the node still writes into never ends.
+func noLiveKeys(t *testing.T, r *recordingDB, from, to int64) {
+	t.Helper()
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
+	for h := from; h <= to; h++ {
+		n := strconv.FormatInt(h, 10)
+		for _, key := range []string{"P:" + n + ":0", "SC:" + n, "H:" + n, "C:" + n, "EC:" + n} {
+			for _, c := range r.calls {
+				require.False(t, key >= c.start && key < c.limit,
+					"compacted range %q..%q holds live key %q", c.start, c.limit, key)
+			}
+		}
+	}
+}
+
+func TestOverlapsLive(t *testing.T) {
+	for _, tc := range []struct {
+		a, b, liveLow, top int64
+		want               bool
+	}{
+		{1, 10, 1200, 1500, true},                     // "H:1".."H:9\xff" holds "H:1200".."H:1500"
+		{10, 100, 1200, 1500, true},                   // "H:12".."H:15" prefixes
+		{100, 1000, 1200, 1500, true},                 // "H:120".."H:150" prefixes
+		{1000, 1200, 1200, 1500, false},               // same digits, all below the live heights
+		{100, 110, 1200, 1500, false},                 // prefixes 120..150 are not in 100..109
+		{1000000, 1001000, 1317000, 1617000, false},   // dev01: one digit count throughout
+		{9990000, 9991000, 10000000, 10300000, false}, // just past a power of ten: "999" vs "100".."103"
+		{1000000, 1001000, 10000000, 10300000, true},  // "1000" prefixes of 10,000,000..
+		{50, 60, 60, 99, false},
+		{50, 60, 55, 99, true}, // defensive: the range itself is live
+	} {
+		assert.Equal(t, tc.want, overlapsLive(tc.a, tc.b, tc.liveLow, tc.top), "%+v", tc)
+	}
+}
+
+// On a real goleveldb, with a block saved and pruned at every height as a node
+// does, the compactor finishes run after run. A range holding live keys would
+// keep goleveldb's CompactRange going for as long as blocks are written.
+func TestCompactionKeepsUpWhileWriting(t *testing.T) {
+	db, err := dbm.NewGoLevelDB("blockstore", t.TempDir())
+	require.NoError(t, err)
+	state := pruneTestState(t, 300)
+	bs := NewBlockStore(db, WithCompaction(true, 100))
+	bs.compactor.pause = 0
+	defer bs.Close()
+	saveBlocks(t, bs, state, 1, 49, 4096)
+	for h := int64(50); h <= 1500; h++ {
+		saveBlocks(t, bs, state, h, h, 4096)
+		_, _, err := bs.PruneBlocks(h-49, at(state, h))
+		require.NoError(t, err)
+		time.Sleep(2 * time.Millisecond) // a block every few ms, not a busy loop
+	}
+	c := bs.compactor
+	c.mtx.Lock()
+	runs, bodyDone, bodyTo := c.runs, c.bodyDone, c.bodyTo
+	c.mtx.Unlock()
+	t.Logf("while writing: runs %d, bodies compacted below %d of %d", runs, bodyDone, bodyTo)
+	assert.GreaterOrEqual(t, runs, int64(8), "the compactor stopped finishing its runs")
+	// Within a run or two of what is pruned.
+	assert.GreaterOrEqual(t, bodyDone, bodyTo-300, "the compactor fell behind")
 }
 
 // Below the interval nothing is compacted.

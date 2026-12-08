@@ -158,6 +158,52 @@ func nextPowerOfTen(h int64) int64 {
 	return p
 }
 
+// digits returns the number of decimal digits of h (h >= 1).
+func digits(h int64) int {
+	n := 1
+	for h >= 10 {
+		h /= 10
+		n++
+	}
+	return n
+}
+
+func pow10(n int) int64 {
+	p := int64(1)
+	for ; n > 0; n-- {
+		p *= 10
+	}
+	return p
+}
+
+// overlapsLive reports whether the key range of heights [a, b) (see
+// heightRangeKeys) can hold a key of a height that still exists: one in
+// [liveLow, top]. The heights in [a, b) have the same number of digits, d. A
+// longer height sorts inside the range when its first d digits are in
+// [a, b-1]: "H:1500" lies between "H:1" and "H:9\xff".
+//
+// Such a range must not be compacted. goleveldb's CompactRange repeats until
+// no table in the range is left above the bottom level, and while the node
+// keeps writing keys into the range that never happens: the compaction never
+// returns, and it holds goleveldb's table compaction goroutine all along.
+func overlapsLive(a, b, liveLow, top int64) bool {
+	if liveLow < b && top >= a {
+		return true // defensive: the range itself is still in use
+	}
+	d := digits(a)
+	for n := d + 1; n <= digits(top); n++ {
+		lo, hi := max(liveLow, pow10(n-1)), min(top, pow10(n)-1)
+		if lo > hi {
+			continue
+		}
+		div := pow10(n - d)
+		if lo/div <= b-1 && hi/div >= a {
+			return true
+		}
+	}
+	return false
+}
+
 // bandStart returns the smallest height with as many digits as h.
 func bandStart(h int64) int64 {
 	if h < 10 {
@@ -179,6 +225,8 @@ type compactor struct {
 	headerDone int64 // headers compacted below this height
 	bodyTo     int64 // bodies pruned below this height
 	headerTo   int64 // headers pruned below this height
+	top        int64 // the store's height at the last notify
+	runs       int64 // finished runs, for tests
 	running    bool
 	closed     bool
 	quit       chan struct{}
@@ -220,11 +268,14 @@ func (c *compactor) setLogger(l log.Logger) {
 // height with as many digits as the old watermark, so what older binaries
 // pruned there is compacted too. It starts the worker once interval heights
 // are waiting.
-func (c *compactor) notify(oldBase, base, oldHeaderBase, headerBase int64) {
+func (c *compactor) notify(oldBase, base, oldHeaderBase, headerBase, top int64) {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	if c.closed {
 		return
+	}
+	if top > c.top {
+		c.top = top
 	}
 	if c.bodyDone == 0 {
 		c.bodyDone = bandStart(oldBase)
@@ -249,9 +300,14 @@ func (c *compactor) notify(oldBase, base, oldHeaderBase, headerBase int64) {
 	go c.run()
 }
 
-// next returns the next chunk to compact, or ok=false (and marks the worker
-// stopped) when nothing is left.
-func (c *compactor) next() (class keyClass, a, b int64, ok bool) {
+// next returns the next chunk to compact below the run's stop heights, whether
+// its key range may hold keys of heights that still exist (then it must be
+// skipped), or ok=false (and marks the worker stopped) when nothing is left.
+//
+// A run stops at the heights pruned when it started. Chasing what is pruned
+// meanwhile would never end: each block prunes another height, and compacting
+// a height pruned a moment ago costs a memtable flush.
+func (c *compactor) next(stopHeader, stopBody int64) (class keyClass, a, b int64, live, ok bool) {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	pick := func(done, to int64) (int64, int64) {
@@ -266,28 +322,37 @@ func (c *compactor) next() (class keyClass, a, b int64, ok bool) {
 	}
 	switch {
 	case c.closed:
-	case c.headerDone < c.headerTo:
-		a, b = pick(c.headerDone, c.headerTo)
-		return headerClass, a, b, true
-	case c.bodyDone < c.bodyTo:
-		a, b = pick(c.bodyDone, c.bodyTo)
-		return bodyClass, a, b, true
+	case c.headerDone < stopHeader:
+		a, b = pick(c.headerDone, stopHeader)
+		return headerClass, a, b, overlapsLive(a, b, c.headerTo, c.top), true
+	case c.bodyDone < stopBody:
+		a, b = pick(c.bodyDone, stopBody)
+		return bodyClass, a, b, overlapsLive(a, b, c.bodyTo, c.top), true
 	}
 	c.running = false
-	return keyClass{}, 0, 0, false
+	c.runs++
+	return keyClass{}, 0, 0, false, false
 }
 
 func (c *compactor) run() {
 	defer c.wg.Done()
 	start := time.Now()
-	var chunks int
+	var chunks, skipped int
 	var from, to [2]int64 // headers, bodies
+	c.mtx.Lock()
+	stopHeader, stopBody := c.headerTo, c.bodyTo
+	c.mtx.Unlock()
 	for {
-		class, a, b, ok := c.next()
+		class, a, b, live, ok := c.next(stopHeader, stopBody)
 		if !ok {
 			break
 		}
 		for i, prefix := range class.prefixes {
+			if live {
+				// Its key range also holds keys of existing heights (a few
+				// low heights, below the digit count of the live ones).
+				break
+			}
 			s, l := heightRangeKeys(prefix, class.seps[i], a, b)
 			if err := c.compact(s, l); err != nil {
 				c.mtx.Lock()
@@ -306,7 +371,11 @@ func (c *compactor) run() {
 			from[i] = a
 		}
 		to[i] = b
-		chunks++
+		if live {
+			skipped++
+		} else {
+			chunks++
+		}
 
 		c.mtx.Lock()
 		if i == 0 {
@@ -319,12 +388,15 @@ func (c *compactor) run() {
 		binary.BigEndian.PutUint64(bz[8:], uint64(c.headerDone))
 		logger := c.logger
 		c.mtx.Unlock()
-		logger.Debug("compacted pruned block store range", "keys", class.name, "from", a, "to", b)
+		logger.Debug("compacted pruned block store range", "keys", class.name, "from", a, "to", b, "skipped", live)
 		// Losing this write only means compacting the range again.
 		if err := c.db.Set(compactedKey, bz[:]); err != nil {
 			logger.Error("saving the block store compaction cursor failed", "err", err)
 		}
 
+		if live {
+			continue
+		}
 		select {
 		case <-c.quit:
 			return
@@ -334,11 +406,11 @@ func (c *compactor) run() {
 	c.mtx.Lock()
 	logger := c.logger
 	c.mtx.Unlock()
-	if chunks > 0 {
+	if chunks+skipped > 0 {
 		logger.Info("compacted pruned block store ranges",
 			"headers_from", from[0], "headers_to", to[0],
 			"bodies_from", from[1], "bodies_to", to[1],
-			"chunks", chunks, "took", time.Since(start))
+			"chunks", chunks, "skipped", skipped, "took", time.Since(start))
 	}
 }
 

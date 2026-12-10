@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-pitau.1](https://github.com/koru-labs/cometbft/compare/v1.0.0-pitau.0...v1.0.0-pitau.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **ci:** release assets per architecture ([#4](https://github.com/koru-labs/cometbft/issues/4)) ([5e32d18](https://github.com/koru-labs/cometbft/commit/5e32d180ab58af438b8e1255e726be0cc936cded))
+
 ## [1.0.0-pitau.0](https://github.com/koru-labs/cometbft/compare/v0.40.1-pitau.0...v1.0.0-pitau.0) (2026-12-10)
 
 

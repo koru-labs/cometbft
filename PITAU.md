@@ -50,12 +50,12 @@ All jobs run on GitHub-hosted `ubuntu-latest` (the repository is public; a fork'
 | `pr.yml` | pull request to `pitau` | `lint.yml` (`make lint`), `test.yml` (`make test-group-NN`, 20 groups), `build.yml`, then `s3-upload.yml` (only for branches of this repository) |
 | `release.yml` | push to `pitau` | release-please; when a release PR was merged, `build.yml` on the tag, `s3-upload.yml` and `gh-release.yml` |
 | `build.yml` | reusable | matrix over `platforms` (`{arch, goarch, runner}`, now `x86_64`): static `CGO_ENABLED=0 go build -tags cometbft ./cmd/cometbft`, `cometbft.md5`, artifact `cometbft-<arch>` |
-| `s3-upload.yml` | reusable | `aws s3 cp` with the OIDC role in the secret `AWS_ARTIFACTS_ROLE_ARN` |
+| `s3-upload.yml` | reusable | `aws s3 cp` with the OIDC role in the repository variable `AWS_ROLE_ARN` |
 | `gh-release.yml` | reusable | `cometbft-linux-<arch>` and its `.md5` on the GitHub release, the MD5s in its notes |
 
 **Artifacts** go to `s3://koru-artifacts-176202287811/cometbft/<key>/<arch>/` (`cometbft`, `cometbft.md5`), one key per build: the release tag (`v0.40.1-pitau.1`) or a pull request's full head commit SHA. Deployment pins that key.
 
 **Settings.**
-- AWS: the repository secret `AWS_ARTIFACTS_ROLE_ARN` names the role `gh-oidc-cometbft-prod` (terraform-aws-infrastructure-gh-runners, `module "github_oidc"`), which is trusted on this repository's pull requests and on `pitau`, and may only push under `cometbft/`. Pull requests from forks get no OIDC token.
+- AWS: the repository variable `AWS_ROLE_ARN` names the role `gh-oidc-cometbft-prod` (terraform-aws-infrastructure-gh-runners, `module "github_oidc"`), which is trusted on this repository's pull requests and on `pitau`, and may only push under `cometbft/`. Pull requests from forks get no OIDC token.
 - Secrets `APP_ID` and `APP_PRIVATE_KEY`: the org App opens the release PR (a PR opened with `GITHUB_TOKEN` runs no workflows); it needs contents and pull requests: write on this repository.
 - Go: `.go-version` (`1.25`, the latest patch release).

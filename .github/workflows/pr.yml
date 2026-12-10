@@ -32,7 +32,7 @@ jobs:
       ref: ${{ github.event.pull_request.head.sha }}
 
   s3-upload:
-    needs: build
+    needs: [lint, test, checks, e2e, build]
     if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read

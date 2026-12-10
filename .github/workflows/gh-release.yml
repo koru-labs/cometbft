@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: release tag, e.g. v0.40.1-pitau.1
+        description: release tag, e.g. pitau-v0.1.0
         type: string
         required: true
       runs_on:

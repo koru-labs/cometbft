@@ -1,0 +1,9 @@
+self-hosted-runner:
+  labels:
+    - gh-ubuntu-2604-ucl-x64
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      # actionlint's bundled metadata predates create-github-app-token v3 (client-id replaces app-id).
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
+      - 'missing input "app-id" which is required by action "actions/create-github-app-token@v3"'

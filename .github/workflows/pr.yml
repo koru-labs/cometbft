@@ -1,0 +1,59 @@
+---
+name: pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [pitau]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    uses: ./.github/workflows/lint.yml
+
+  test:
+    uses: ./.github/workflows/test.yml
+
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  e2e:
+    uses: ./.github/workflows/e2e.yml
+
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+
+  s3-upload:
+    needs: build
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/s3-upload.yml
+    with:
+      prefix: ${{ github.event.pull_request.head.sha }}
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint, test, checks, e2e, build, s3-upload]
+    runs-on: ubuntu-latest
+    steps:
+      - name: every PR job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in ${RESULTS}; do
+            case "${result}" in
+              success | skipped) ;;
+              *) echo "a required job ended ${result}"; exit 1 ;;
+            esac
+          done

@@ -1,48 +1,71 @@
-name: Build
-# Tests runs different tests (test_abci_apps, test_abci_cli, test_apps)
-# This workflow runs on every push to main or release branch and  every pull requests
-# All jobs will pass without running if no *{.go, .mod, .sum} files have been modified
-on:
-  pull_request:
-  merge_group:
-  push:
-    branches:
-      - main
+---
+name: build
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: branch, tag or SHA to build (default the triggering commit)
+        type: string
+        default: ""
+      platforms:
+        description: JSON list of {arch, goarch, runner}
+        type: string
+        default: '[{"arch":"x86_64","goarch":"amd64","runner":"ubuntu-latest"}]'
+    outputs:
+      version:
+        description: the binary's version (cometbft version, without the commit)
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    name: Build
-    runs-on: ubuntu-latest
+    name: build ${{ matrix.platform.arch }}
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        goarch: ["arm", "amd64"]
-        goos: ["linux"]
-    timeout-minutes: 5
+        platform: ${{ fromJSON(inputs.platforms) }}
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - id: filter
-        uses: dorny/paths-filter@v4
         with:
-          filters: |
-            code:
-              - '**/*.go'
-              - 'Makefile'
-              - 'go.*'
-
-      - run: echo "GO_VERSION=$(cat .github/workflows/go-version.env | grep GO_VERSION | cut -d '=' -f2)" >> $GITHUB_ENV
-        if: steps.filter.outputs.code == 'true'
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
-        if: steps.filter.outputs.code == 'true'
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: .go-version
 
-      - name: install
-        if: steps.filter.outputs.code == 'true'
-        run: GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} make build
+      - id: package
+        name: build and package
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.platform.goarch }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r '."."' .release-please-manifest.json)"
+          commit="$(git rev-parse HEAD)"
+          mkdir -p dist
+          go build -mod=readonly -trimpath -tags cometbft \
+            -ldflags "-s -w -X github.com/cometbft/cometbft/version.TMCoreSemVer=${version} -X github.com/cometbft/cometbft/version.TMGitCommitHash=${commit}" \
+            -o dist/cometbft ./cmd/cometbft
+          if [ "${GOARCH}" = "$(go env GOHOSTARCH)" ]; then
+            dist/cometbft version
+          fi
+          (cd dist && md5sum cometbft > cometbft.md5 && cat cometbft.md5)
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cometbft-${{ matrix.platform.arch }}
+          path: |
+            dist/cometbft
+            dist/cometbft.md5
+          if-no-files-found: error
+          retention-days: 1

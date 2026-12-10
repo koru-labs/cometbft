@@ -1,55 +1,43 @@
+---
 name: e2e
-# Runs the CI end-to-end test network on all pushes to main or release branches
-# and every pull request, but only if any Go files have been changed.
-on:
-  workflow_dispatch:  # allow running workflow manually
-  pull_request:
-  merge_group:
-  push:
-    branches:
-      - main
-      - v0.3[478].x
-      - v[1-9][0-9]?.x
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+on:
+  workflow_call:
+    inputs:
+      networks:
+        description: JSON list of testnet manifests under test/e2e, without .toml (globs allowed)
+        type: string
+        default: '["networks/ci", "networks/libp2p-ci", "networks/mldsa65", "networks_regressions/*"]'
+      runs_on:
+        description: runner label
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
 
 jobs:
-  e2e-test:
-    # Run parallel jobs for `ci.toml`, `libp2p-ci.toml`, and regression manifests
+  e2e:
+    name: e2e ${{ matrix.network }}
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        group: ['networks/ci', 'networks/libp2p-ci', 'networks_regressions/*']
-    runs-on: depot-ubuntu-24.04-4
-    timeout-minutes: 15
+        network: ${{ fromJSON(inputs.networks) }}
     steps:
       - uses: actions/checkout@v7
-
-      - id: filter
-        uses: dorny/paths-filter@v4
         with:
-          filters: |
-            code:
-              - '**/*.go'
-              - 'Makefile'
-              - 'go.*'
-
-      - run: echo "GO_VERSION=$(cat .github/workflows/go-version.env | grep GO_VERSION | cut -d '=' -f2)" >> $GITHUB_ENV
-        if: steps.filter.outputs.code == 'true'
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
-        if: steps.filter.outputs.code == 'true'
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: .go-version
 
-      - name: Build
-        if: steps.filter.outputs.code == 'true'
+      - name: build the e2e image and runner
         working-directory: test/e2e
         run: make -j2 docker runner
 
-      - name: Run "${{ matrix.group }}"" testnet
-        if: steps.filter.outputs.code == 'true'
+      - name: run ${{ matrix.network }}
         working-directory: test/e2e
-        run: ./run-multiple.sh ${{ matrix.group }}.toml
+        run: ./run-multiple.sh ${{ matrix.network }}.toml

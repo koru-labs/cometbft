@@ -1,0 +1,54 @@
+---
+name: s3 upload
+
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        description: folder under cometbft/, a release tag (v0.40.1-pitau.1) or a commit SHA
+        type: string
+        required: true
+      bucket:
+        description: artifacts bucket (terraform-aws-infrastructure-gh-runners, s3.tf)
+        type: string
+        default: koru-artifacts-176202287811
+      platforms:
+        description: JSON list of {arch, goarch, runner}
+        type: string
+        default: '[{"arch":"x86_64","goarch":"amd64","runner":"ubuntu-latest"}]'
+      runs_on:
+        description: runner label
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  s3-upload:
+    name: s3-upload ${{ matrix.platform.arch }}
+    runs-on: ${{ inputs.runs_on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cometbft-${{ matrix.platform.arch }}
+          path: dist
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: copy to S3
+        env:
+          DEST: s3://${{ inputs.bucket }}/cometbft/${{ inputs.prefix }}/${{ matrix.platform.arch }}
+        run: |
+          set -euo pipefail
+          aws s3 cp dist/cometbft "${DEST}/cometbft"
+          aws s3 cp dist/cometbft.md5 "${DEST}/cometbft.md5"
+          echo "cometbft ${{ matrix.platform.arch }}: \`${DEST}/cometbft\` md5 \`$(cut -d' ' -f1 dist/cometbft.md5)\`" >> "${GITHUB_STEP_SUMMARY}"

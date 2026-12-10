@@ -1,0 +1,55 @@
+---
+name: gh release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: release tag, e.g. v0.40.1-pitau.1
+        type: string
+        required: true
+      runs_on:
+        description: runner label
+        type: string
+        default: ubuntu-latest
+
+jobs:
+  gh-release:
+    name: gh-release
+    runs-on: ${{ inputs.runs_on }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cometbft-*
+          path: dist
+
+      - id: assets
+        name: name assets per architecture
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          {
+            echo "body<<EOF"
+            echo "## md5sum"
+            for dir in dist/cometbft-*; do
+              arch="${dir#dist/cometbft-}"
+              name="cometbft-linux-${arch}"
+              cp "${dir}/cometbft" "out/${name}"
+              (cd out && md5sum "${name}" > "${name}.md5")
+              echo "${name}: \`$(cut -d' ' -f1 "out/${name}.md5")\`"
+            done
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+          ls -l out
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag }}
+          fail_on_unmatched_files: true
+          append_body: true
+          prerelease: false
+          make_latest: "true"
+          body: ${{ steps.assets.outputs.body }}
+          files: out/*

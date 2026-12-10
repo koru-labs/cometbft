@@ -9,7 +9,6 @@
     ".": {
       "package-name": "cometbft",
       "component": "pitau",
-      "release-as": "0.1.0",
       "changelog-path": "CHANGELOG-pitau.md"
     }
   }

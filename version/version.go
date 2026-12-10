@@ -1,9 +1,12 @@
 package version
 
+// TMCoreSemVer is the used as the fallback version of CometBFT
+// when not using git describe. It is formatted with semantic versioning.
+// A variable, not a constant, so a release build sets it with
+// -ldflags "-X github.com/cometbft/cometbft/version.TMCoreSemVer=<version>".
+var TMCoreSemVer = "0.39.0"
+
 const (
-	// TMCoreSemVer is the used as the fallback version of CometBFT
-	// when not using git describe. It is formatted with semantic versioning.
-	TMCoreSemVer = "0.39.0"
 	// ABCISemVer is the semantic version of the ABCI protocol
 	ABCISemVer  = "2.0.0"
 	ABCIVersion = ABCISemVer

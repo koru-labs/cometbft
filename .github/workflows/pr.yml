@@ -1,0 +1,34 @@
+---
+name: pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [pitau]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    uses: ./.github/workflows/lint.yml
+
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    uses: ./.github/workflows/build.yml
+
+  s3-upload:
+    needs: build
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/s3-upload.yml
+    with:
+      prefix: ${{ github.event.pull_request.head.sha }}

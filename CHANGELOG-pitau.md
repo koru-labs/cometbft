@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0 (2026-12-10)
+
+
+### Features
+
+* release cometbft as pitau-vX.Y.Z ([#7](https://github.com/koru-labs/cometbft/issues/7)) ([e1cdb99](https://github.com/koru-labs/cometbft/commit/e1cdb998a6fb28c854114f01122b47a6b35df3f0))
+
 ## [1.0.0-pitau.0](https://github.com/koru-labs/cometbft/compare/v0.40.1-pitau.0...v1.0.0-pitau.0) (2026-12-10)
 
 

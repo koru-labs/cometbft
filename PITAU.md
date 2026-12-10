@@ -39,6 +39,7 @@ git rm -r --ignore-unmatch .github/workflows/<upstream files> .goreleaser.yml .g
 
 - **Versions** are `<upstream version>-pitau.<N>`, tagged `v0.40.1-pitau.1`: Go accepts these tags (a `go.mod` `replace` can name one), and the upstream base is visible. A `fix:`, `perf:` or `feat:` bumps `N`; other types release nothing. A resync sets the version with `Release-As:`.
 - Unreleased commits keep the release PR `chore(pitau): release 0.40.1-pitau.N` open with its `CHANGELOG-pitau.md` entry and the manifest. Merging it tags the release; the tag is built, copied to S3 and attached to the GitHub release.
+- **The version is set by us, never by upstream's commits.** Merged upstream history carries upstream's own `feat!:`/`BREAKING CHANGE` commits; release-please would turn them into a major bump. `v1.0.0-pitau.0` (2026-12-10) was cut that way, by mistake: the first release had no earlier release to start from and read all of upstream's history. `0.40.1-pitau.1` restored the scheme with a `Release-As:` footer. Every resync must set `Release-As:`, and a release PR whose version is not `<upstream version>-pitau.<N>` is closed, not merged.
 - The version is in the binary: the build sets `version.TMCoreSemVer` to the manifest version and `version.TMGitCommitHash` to the commit with `-ldflags -X`, so `cometbft version` prints `0.40.1-pitau.1+<commit>`. A pull request build reports the last release's version and its own commit.
 
 ## CI

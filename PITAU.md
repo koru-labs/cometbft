@@ -47,7 +47,7 @@ All jobs run on GitHub-hosted `ubuntu-latest` (the repository is public; a fork'
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `pr.yml` | pull request to `pitau` | `lint.yml` (`make lint`), `test.yml` (`make test-group-NN`, 20 groups), `checks.yml`, `e2e.yml`, `build.yml`, then `s3-upload.yml` (only for branches of this repository); `ci-ok` passes only if all of them did, and is the one check the `pitau` ruleset requires |
+| `pr.yml` | pull request to `pitau` | `lint.yml` (`make lint`), `test.yml` (`make test-group-NN`, 20 groups), `checks.yml`, `e2e.yml`, `build.yml`, then `s3-upload.yml` once every test passed (only for branches of this repository, so S3 holds only tested builds); `ci-ok` passes only if all of them did, and is the one check the `pitau` ruleset requires |
 | `checks.yml` | reusable | generated mocks and metrics up to date (`make mockery metrics`), `make proto-lint`, generated protobuf code up to date (`make proto-gen`), `make test_integrations` |
 | `e2e.yml` | reusable | Docker testnets from `test/e2e`: `networks/ci`, `networks/libp2p-ci`, `networks/mldsa65` and `networks_regressions/*` |
 | `nightly.yml` | 02:00 UTC daily, or by hand | e2e on generated testnets (5 groups) and the regressions; go-fuzz on mempool, p2p and rpc for 10 minutes each, crashers kept as an artifact for 7 days; a failure shows as a failed run |
@@ -60,5 +60,5 @@ All jobs run on GitHub-hosted `ubuntu-latest` (the repository is public; a fork'
 
 **Settings.**
 - AWS: the repository variable `AWS_ROLE_ARN` names the role `gh-oidc-cometbft-prod` (terraform-aws-infrastructure-gh-runners, `module "github_oidc"`), which is trusted on this repository's pull requests and on `pitau`, and may only push under `cometbft/`. Pull requests from forks get no OIDC token.
-- Secrets `APP_ID` and `APP_PRIVATE_KEY`: the org App opens the release PR (a PR opened with `GITHUB_TOKEN` runs no workflows); it needs contents and pull requests: write on this repository.
+- Secrets `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` (organization): the `koru-labs-release` App opens the release PR (a PR opened with `GITHUB_TOKEN` runs no workflows) and creates the tag and release; it has contents and pull requests: write.
 - Go: `.go-version` (`1.25`, the latest patch release).

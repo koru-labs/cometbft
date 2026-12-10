@@ -37,6 +37,7 @@ jobs:
 
       - name: generate and run testnets group ${{ matrix.group }}
         if: matrix.group != 'regressions'
+        timeout-minutes: 75
         working-directory: test/e2e
         run: |
           ./build/generator -g 5 -d networks/nightly/ -p
@@ -46,6 +47,24 @@ jobs:
         if: matrix.group == 'regressions'
         working-directory: test/e2e
         run: ./run-multiple.sh networks_regressions/*.toml
+
+      - name: node logs of a failed or stalled testnet
+        if: failure()
+        working-directory: test/e2e
+        run: |
+          mkdir -p logs
+          for manifest in networks/nightly/*-group${{ matrix.group }}-*.toml networks_regressions/*.toml; do
+            [ -f "${manifest}" ] || continue
+            ./build/runner -f "${manifest}" logs > "logs/$(basename "${manifest}" .toml).log" 2>&1 || true
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-nightly-logs-${{ matrix.group }}
+          path: test/e2e/logs
+          if-no-files-found: ignore
+          retention-days: 7
 
   fuzz:
     name: fuzz

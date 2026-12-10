@@ -15,18 +15,25 @@ permissions:
 
 jobs:
   lint:
+    # release-please's own PR changes only the version and the changelog; the release workflow
+    # builds and publishes after it merges.
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/lint.yml
 
   test:
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/test.yml
 
   checks:
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/checks.yml
 
   e2e:
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/e2e.yml
 
   build:
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ github.event.pull_request.head.sha }}

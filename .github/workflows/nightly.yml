@@ -1,0 +1,91 @@
+---
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: e2e nightly ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ["00", "01", "02", "03", "04", "regressions"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: build the e2e image, generator and runner
+        working-directory: test/e2e
+        run: make -j2 docker generator runner
+
+      - name: generate and run testnets group ${{ matrix.group }}
+        if: matrix.group != 'regressions'
+        working-directory: test/e2e
+        run: |
+          ./build/generator -g 5 -d networks/nightly/ -p
+          ./run-multiple.sh networks/nightly/*-group${{ matrix.group }}-*.toml
+
+      - name: run regression testnets
+        if: matrix.group == 'regressions'
+        working-directory: test/e2e
+        run: ./run-multiple.sh networks_regressions/*.toml
+
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: install go-fuzz
+        working-directory: test/fuzz
+        run: go install github.com/dvyukov/go-fuzz/go-fuzz@latest github.com/dvyukov/go-fuzz/go-fuzz-build@latest
+
+      - name: fuzz mempool, p2p and rpc (10 min each)
+        working-directory: test/fuzz
+        run: |
+          for target in fuzz-mempool fuzz-p2p-addrbook fuzz-p2p-pex fuzz-p2p-sc fuzz-rpc-server; do
+            echo "::group::${target}"
+            timeout -s SIGINT --preserve-status 10m make "${target}" || echo "${target} exited $?"
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fuzz-crashers-and-suppressions
+          path: |
+            test/fuzz/**/crashers
+            test/fuzz/**/suppressions
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: no crashers
+        working-directory: test/fuzz
+        run: |
+          count="$(find . -type d -name crashers -exec sh -c 'ls "$1" | wc -l' _ {} \; | awk '{n += $1} END {print n + 0}')"
+          echo "crashers: ${count}"
+          test "${count}" -eq 0

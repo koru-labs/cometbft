@@ -20,6 +20,12 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  e2e:
+    uses: ./.github/workflows/e2e.yml
+
   build:
     uses: ./.github/workflows/build.yml
     with:
@@ -38,7 +44,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint, test, build, s3-upload]
+    needs: [lint, test, checks, e2e, build, s3-upload]
     runs-on: ubuntu-latest
     steps:
       - name: every PR job passed

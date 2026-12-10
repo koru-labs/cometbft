@@ -47,7 +47,10 @@ All jobs run on GitHub-hosted `ubuntu-latest` (the repository is public; a fork'
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `pr.yml` | pull request to `pitau` | `lint.yml` (`make lint`), `test.yml` (`make test-group-NN`, 20 groups), `build.yml`, then `s3-upload.yml` (only for branches of this repository) |
+| `pr.yml` | pull request to `pitau` | `lint.yml` (`make lint`), `test.yml` (`make test-group-NN`, 20 groups), `checks.yml`, `e2e.yml`, `build.yml`, then `s3-upload.yml` (only for branches of this repository); `ci-ok` passes only if all of them did, and is the one check the `pitau` ruleset requires |
+| `checks.yml` | reusable | generated mocks and metrics up to date (`make mockery metrics`), `make proto-lint`, generated protobuf code up to date (`make proto-gen`), `make test_integrations` |
+| `e2e.yml` | reusable | Docker testnets from `test/e2e`: `networks/ci`, `networks/libp2p-ci`, `networks/mldsa65` and `networks_regressions/*` |
+| `nightly.yml` | 02:00 UTC daily, or by hand | e2e on generated testnets (5 groups) and the regressions; go-fuzz on mempool, p2p and rpc for 10 minutes each, crashers kept as an artifact for 7 days; a failure shows as a failed run |
 | `release.yml` | push to `pitau` | release-please; when a release PR was merged, `build.yml` on the tag, `s3-upload.yml` and `gh-release.yml` |
 | `build.yml` | reusable | matrix over `platforms` (`{arch, goarch, runner}`, now `x86_64`): static `CGO_ENABLED=0 go build -tags cometbft ./cmd/cometbft`, `cometbft.md5`, artifact `cometbft-<arch>` |
 | `s3-upload.yml` | reusable | `aws s3 cp` with the OIDC role in the repository variable `AWS_ROLE_ARN` |

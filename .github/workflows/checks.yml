@@ -1,0 +1,81 @@
+---
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: runner label
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+jobs:
+  generated:
+    name: generated mocks and metrics
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: make mockery metrics
+        run: |
+          set -euo pipefail
+          make mockery metrics
+          git add -A
+          if ! git diff --cached --stat --exit-code; then
+            echo "Generated mocks or metrics are out of date: run 'make mockery metrics' and commit the result."
+            git diff --cached
+            exit 1
+          fi
+
+  proto:
+    name: protobuf
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: make proto-lint
+        run: make proto-lint
+
+      - name: make proto-gen
+        run: |
+          set -euo pipefail
+          make proto-gen
+          git add -A
+          if ! git diff --cached --stat --exit-code; then
+            echo "Generated protobuf code is out of date: run 'make proto-gen' and commit the result."
+            git diff --cached
+            exit 1
+          fi
+
+  integration:
+    name: integration tests
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: make test_integrations
+        run: make test_integrations

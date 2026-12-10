@@ -1,0 +1,43 @@
+---
+name: e2e
+
+on:
+  workflow_call:
+    inputs:
+      networks:
+        description: JSON list of testnet manifests under test/e2e, without .toml (globs allowed)
+        type: string
+        default: '["networks/ci", "networks/libp2p-ci", "networks/mldsa65", "networks_regressions/*"]'
+      runs_on:
+        description: runner label
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: e2e ${{ matrix.network }}
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        network: ${{ fromJSON(inputs.networks) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+
+      - name: build the e2e image and runner
+        working-directory: test/e2e
+        run: make -j2 docker runner
+
+      - name: run ${{ matrix.network }}
+        working-directory: test/e2e
+        run: ./run-multiple.sh ${{ matrix.network }}.toml

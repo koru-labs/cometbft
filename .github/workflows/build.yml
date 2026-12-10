@@ -36,6 +36,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+          # full history and tags: the version names the upstream release this fork is based on
+          fetch-depth: 0
 
       - uses: actions/setup-go@v7
         with:
@@ -49,7 +51,9 @@ jobs:
           GOARCH: ${{ matrix.platform.goarch }}
         run: |
           set -euo pipefail
-          version="$(jq -r '."."' .release-please-manifest.json)"
+          # <upstream release>-pitau.<our version>, e.g. 0.40.1-pitau.0.1.0 (tag pitau-v0.1.0)
+          upstream="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-pitau*' HEAD)"
+          version="${upstream#v}-pitau.$(jq -r '."."' .release-please-manifest.json)"
           commit="$(git rev-parse HEAD)"
           mkdir -p dist
           go build -mod=readonly -trimpath -tags cometbft \

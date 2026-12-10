@@ -56,6 +56,7 @@ jobs:
     needs: [release-please, build]
     permissions:
       contents: write
+      actions: read
     uses: ./.github/workflows/gh-release.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}

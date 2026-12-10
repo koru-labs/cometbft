@@ -22,6 +22,8 @@ jobs:
 
   build:
     uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
 
   s3-upload:
     needs: build
@@ -30,5 +32,7 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/s3-upload.yml
+    secrets:
+      AWS_ARTIFACTS_ROLE_ARN: ${{ secrets.AWS_ARTIFACTS_ROLE_ARN }}
     with:
       prefix: ${{ github.event.pull_request.head.sha }}

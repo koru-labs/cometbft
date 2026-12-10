@@ -12,10 +12,6 @@ on:
         description: artifacts bucket (terraform-aws-infrastructure-gh-runners, s3.tf)
         type: string
         default: koru-artifacts-176202287811
-      role:
-        description: OIDC role allowed to write cometbft/* (terraform-aws-infrastructure-gh-runners, main.tf github_oidc)
-        type: string
-        default: arn:aws:iam::176202287811:role/gh-oidc-cometbft-prod
       platforms:
         description: JSON list of {arch, goarch, runner}
         type: string
@@ -24,6 +20,10 @@ on:
         description: runner label
         type: string
         default: ubuntu-latest
+    secrets:
+      AWS_ARTIFACTS_ROLE_ARN:
+        description: OIDC role allowed to write cometbft/* (terraform-aws-infrastructure-gh-runners, main.tf github_oidc)
+        required: true
 
 permissions:
   contents: read
@@ -45,7 +45,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ inputs.role }}
+          role-to-assume: ${{ secrets.AWS_ARTIFACTS_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: copy to S3

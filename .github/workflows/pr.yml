@@ -34,3 +34,20 @@ jobs:
     uses: ./.github/workflows/s3-upload.yml
     with:
       prefix: ${{ github.event.pull_request.head.sha }}
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint, test, build, s3-upload]
+    runs-on: ubuntu-latest
+    steps:
+      - name: every PR job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in ${RESULTS}; do
+            case "${result}" in
+              success | skipped) ;;
+              *) echo "a required job ended ${result}"; exit 1 ;;
+            esac
+          done

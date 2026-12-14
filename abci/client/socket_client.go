@@ -42,7 +42,14 @@ type socketClient struct {
 	err     error
 	reqSent *list.List                            // list of requests sent, waiting for response
 	resCb   func(*types.Request, *types.Response) // called on all requests, if set.
+	// closed is set by flushQueue when the client stops. From then on every
+	// request is refused or released at once: nothing will send or answer it.
+	closed bool
 }
+
+// errClientStopped is returned for a request made after the client stopped
+// when the stop recorded no error of its own.
+var errClientStopped = errors.New("abci.socketClient is stopped")
 
 var _ Client = (*socketClient)(nil)
 
@@ -134,7 +141,9 @@ func (cli *socketClient) sendRequestsRoutine(conn io.Writer) {
 			// N.B. We must enqueue before sending out the request, otherwise the
 			// server may reply before we do it, and the receiver will fail for an
 			// unsolicited reply.
-			cli.trackRequest(reqres)
+			if !cli.trackRequest(reqres) {
+				continue // the client stopped; trackRequest released the request
+			}
 
 			err := types.WriteMessage(reqres.Request, w)
 			if err != nil {
@@ -191,16 +200,20 @@ func (cli *socketClient) recvResponseRoutine(conn io.Reader) {
 	}
 }
 
-func (cli *socketClient) trackRequest(reqres *ReqRes) {
-	// N.B. We must NOT hold the client state lock while checking this, or we
-	// may deadlock with shutdown.
-	if !cli.IsRunning() {
-		return
-	}
-
+// trackRequest records reqres as sent and reports whether to send it. Once the
+// client has stopped it releases reqres instead: the stop's flush no longer
+// sees a request that has left the queue, and dropping it would leave its
+// caller waiting forever.
+func (cli *socketClient) trackRequest(reqres *ReqRes) bool {
 	cli.mtx.Lock()
-	defer cli.mtx.Unlock()
+	if cli.closed {
+		cli.mtx.Unlock()
+		reqres.Done()
+		return false
+	}
 	cli.reqSent.PushBack(reqres)
+	cli.mtx.Unlock()
+	return true
 }
 
 func (cli *socketClient) didRecvResponse(res *types.Response) error {
@@ -438,6 +451,12 @@ func (cli *socketClient) FinalizeBlock(ctx context.Context, req *types.RequestFi
 }
 
 func (cli *socketClient) queueRequest(ctx context.Context, req *types.Request) (*ReqRes, error) {
+	// A stopped client never sends or answers again: refuse instead of queueing
+	// a request nobody will release.
+	if err := cli.stoppedErr(); err != nil {
+		return nil, err
+	}
+
 	reqres := NewReqRes(req)
 
 	// TODO: set cli.err if reqQueue times out
@@ -445,7 +464,19 @@ func (cli *socketClient) queueRequest(ctx context.Context, req *types.Request) (
 	case cli.reqQueue <- reqres:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-cli.Quit():
+		return nil, cli.stoppedErr()
 	}
+
+	// The client may have stopped between the check above and the enqueue,
+	// after the stop's flush emptied the queue. Release whatever is left: each
+	// request leaves the channel once, so whoever receives it releases it once
+	// (here, in flushQueue or in trackRequest).
+	cli.mtx.Lock()
+	if cli.closed {
+		cli.drainQueueLocked()
+	}
+	cli.mtx.Unlock()
 
 	// Maybe auto-flush, or unset auto-flush
 	switch req.Value.(type) {
@@ -464,22 +495,44 @@ func (cli *socketClient) flushQueue() {
 	cli.mtx.Lock()
 	defer cli.mtx.Unlock()
 
-	// mark all in-flight messages as resolved (they will get cli.Error())
+	cli.closed = true
+
+	// mark all in-flight messages as resolved (they will get cli.Error()).
+	// Forget them too, so a response read after this cannot release one again.
 	for req := cli.reqSent.Front(); req != nil; req = req.Next() {
 		reqres := req.Value.(*ReqRes)
 		reqres.Done()
 	}
+	cli.reqSent.Init()
 
-	// mark all queued messages as resolved
-LOOP:
+	cli.drainQueueLocked()
+}
+
+// drainQueueLocked releases every request still in the queue. cli.mtx must be
+// held.
+func (cli *socketClient) drainQueueLocked() {
 	for {
 		select {
 		case reqres := <-cli.reqQueue:
 			reqres.Done()
 		default:
-			break LOOP
+			return
 		}
 	}
+}
+
+// stoppedErr returns nil while the client can still take requests, and
+// otherwise the error that stopped it (errClientStopped if none).
+func (cli *socketClient) stoppedErr() error {
+	cli.mtx.Lock()
+	defer cli.mtx.Unlock()
+	if !cli.closed {
+		return nil
+	}
+	if cli.err != nil {
+		return cli.err
+	}
+	return errClientStopped
 }
 
 //----------------------------------------

@@ -100,15 +100,27 @@ func (s *SocketServer) OnStop() {
 	}
 }
 
-func (s *SocketServer) addConn(conn net.Conn) int {
+// addConn registers conn and reports whether to serve it. A connection
+// accepted just before Stop missed OnStop's close of every registered
+// connection: it is closed here instead, or the stopped server would keep
+// answering it. Stop marks the service stopped before OnStop takes connsMtx,
+// so whichever of the two takes the lock second closes the connection.
+func (s *SocketServer) addConn(conn net.Conn) (int, bool) {
 	s.connsMtx.Lock()
 	defer s.connsMtx.Unlock()
+
+	if !s.IsRunning() {
+		if err := conn.Close(); err != nil {
+			s.Logger.Error("Error closing connection accepted while stopping", "err", err)
+		}
+		return 0, false
+	}
 
 	connID := s.nextConnID
 	s.nextConnID++
 	s.conns[connID] = conn
 
-	return connID
+	return connID, true
 }
 
 // deletes conn even if close errs
@@ -140,7 +152,10 @@ func (s *SocketServer) acceptConnectionsRoutine() {
 
 		s.Logger.Info("Accepted a new connection")
 
-		connID := s.addConn(conn)
+		connID, ok := s.addConn(conn)
+		if !ok {
+			return // the server stopped while this connection was being accepted
+		}
 
 		closeConn := make(chan error, 2)                            // Push to signal connection closed
 		responses := make(chan *types.Response, responseBufferSize) // A channel to buffer responses

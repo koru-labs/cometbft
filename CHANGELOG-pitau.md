@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.1](https://github.com/koru-labs/cometbft/compare/pitau-v0.1.0...pitau-v0.1.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **abci:** socket client never loses a request when the app dies ([97815f3](https://github.com/koru-labs/cometbft/commit/97815f3e4190b096a60620b869d1c0f4c9705c35))
+* **abci:** socket client never loses a request when the app dies ([ee7d273](https://github.com/koru-labs/cometbft/commit/ee7d273cbe60ea1f062cb1b28900814c431a5ae4))
+* **abci:** socket server closes a connection accepted while it stops ([d5fc30b](https://github.com/koru-labs/cometbft/commit/d5fc30b421cf4bd615a6c3e216e59eb3eb38a9dc))
+* **abci:** socket server closes a connection accepted while it stops ([5108767](https://github.com/koru-labs/cometbft/commit/51087679ed2d2ce7b9e8921af228aad2a98cb0b3))
+* release the ABCI socket client fix ([65f03cd](https://github.com/koru-labs/cometbft/commit/65f03cd6db5eea8cce0e2c7d5bbb156bbb182552))
+
 ## 0.1.0 (2026-12-10)
 
 

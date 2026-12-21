@@ -430,8 +430,12 @@ func NewNodeWithContext(
 	if err != nil {
 		return nil, err
 	}
-	consensusTracing := tracing.NewConsensus(tracerProvider, state.ChainID,
-		tracing.NetworkKey(genDoc.ChainID, genDoc.AppState))
+	traceNetwork := tracing.NetworkKey(genDoc.AppState)
+	if tracerProvider != nil && traceNetwork == nil {
+		logger.Warn("genesis app_state has no evm_genesis_hash: CometBFT's traces get random ids " +
+			"and will not link to pitau's spans")
+	}
+	consensusTracing := tracing.NewConsensus(tracerProvider, state.ChainID, traceNetwork)
 
 	// make block executor for consensus and blocksync reactors to execute blocks
 	blockExec := sm.NewBlockExecutor(

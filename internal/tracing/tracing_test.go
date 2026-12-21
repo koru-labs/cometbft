@@ -21,31 +21,92 @@ import (
 	"github.com/cometbft/cometbft/libs/log"
 )
 
-// The application derives the same ids (pitau's crates/pitau-abci): these
-// vectors pin the derivation on both sides.
+// The shared vectors: pitau's crates/pitau-exec/src/height_trace.rs pins the same
+// ones. They start from app_state.evm_genesis_hash as `network gen` writes it:
+// "0x" and lower-case hex. The first network is a real generated devnet.
+var (
+	devnetGenesis = "0x5694c0718f6c8ea2be241a0ac54e873309d3ef494dba5852ce2e4247c97f4229"
+	elevenGenesis = "0x" + strings.Repeat("11", 32)
+)
+
+func appState(hash string) json.RawMessage {
+	return json.RawMessage(`{"evm_genesis_hash":"` + hash + `","evm_chain_id":7}`)
+}
+
 func TestHeightTraceIDVectors(t *testing.T) {
-	genesis := bytes.Repeat([]byte{0x11}, 32)
 	for _, tc := range []struct {
-		network []byte
+		genesis string
 		height  int64
 		want    string
 	}{
-		{genesis, 1, "1cb5cab47720d7754cd14db7e4675ebe"},
-		{genesis, 2, "621b25bedd092961b2f6a9f6c0b52028"},
-		{[]byte("chain"), 1234567, "17084b10f28c90b0aa9058bbb6ffcb02"},
+		{devnetGenesis, 1, "abeb6008e8fd7f8495e0dbb5a5f808c1"},
+		{devnetGenesis, 20, "c8edb33af323ac3d07691d700467b5d2"},
+		{devnetGenesis, 1234567, "8afcda288617fb950f06f8e023226696"},
+		{elevenGenesis, 1, "1cb5cab47720d7754cd14db7e4675ebe"},
+		{elevenGenesis, 20, "7d0eedf00da8b0faa64d82aa791e5992"},
+		{elevenGenesis, 1234567, "42087875ebbdd7aab5dd5a2d603b3483"},
 	} {
-		assert.Equal(t, tc.want, HeightTraceID(tc.network, tc.height).String(), "%x/%d", tc.network, tc.height)
+		network := NetworkKey(appState(tc.genesis))
+		require.Len(t, network, 32, tc.genesis)
+		assert.Equal(t, tc.want, HeightTraceID(network, tc.height).String(), "%s/%d", tc.genesis, tc.height)
 	}
 }
 
+// The hex is read in any case and with or without "0x"; the raw bytes are hashed.
 func TestNetworkKey(t *testing.T) {
-	hash := "0x" + strings.Repeat("11", 32)
-	appState := json.RawMessage(`{"evm_genesis_hash":"` + hash + `","evm_chain_id":7}`)
-	assert.Equal(t, bytes.Repeat([]byte{0x11}, 32), NetworkKey("pitau-1", appState))
-	// Without pitau's binding, the chain id.
-	assert.Equal(t, []byte("pitau-1"), NetworkKey("pitau-1", nil))
-	assert.Equal(t, []byte("pitau-1"), NetworkKey("pitau-1", json.RawMessage(`{"evm_genesis_hash":"0x12"}`)))
-	assert.Equal(t, []byte("pitau-1"), NetworkKey("pitau-1", json.RawMessage(`[1,2]`)))
+	want := NetworkKey(appState(devnetGenesis))
+	require.Len(t, want, 32)
+	assert.Equal(t, byte(0x56), want[0])
+	assert.Equal(t, want, NetworkKey(appState(strings.ToUpper(devnetGenesis[2:]))), "upper case, no 0x")
+	assert.Equal(t, want, NetworkKey(appState("0X"+strings.ToUpper(devnetGenesis[2:]))), "upper case, 0X")
+	assert.Equal(t, want, NetworkKey(appState(devnetGenesis[2:])), "lower case, no 0x")
+
+	// Without pitau's binding there is no key: random trace ids, no fallback.
+	assert.Nil(t, NetworkKey(nil))
+	assert.Nil(t, NetworkKey(json.RawMessage(`{"evm_chain_id":7}`)))
+	assert.Nil(t, NetworkKey(appState("0x12")))
+	assert.Nil(t, NetworkKey(appState("0x"+strings.Repeat("zz", 32))))
+	assert.Nil(t, NetworkKey(json.RawMessage(`[1,2]`)))
+}
+
+// The SDK's ratio sampler decides from the trace id alone, so every node and
+// pitau keep the same heights. pitau's height_trace.rs pins the same decisions
+// for the Rust SDK: heights 1 to 32 of the devnet at ratio 0.5, "1" kept.
+const devnetSampledAtHalf = "00010010010110100001111000100101"
+
+func TestRatioSamplingVector(t *testing.T) {
+	network := NetworkKey(appState(devnetGenesis))
+	sampler := sdktrace.TraceIDRatioBased(0.5)
+	var got strings.Builder
+	for h := int64(1); h <= 32; h++ {
+		res := sampler.ShouldSample(sdktrace.SamplingParameters{
+			ParentContext: context.Background(),
+			TraceID:       HeightTraceID(network, h),
+			Name:          "height",
+		})
+		if res.Decision == sdktrace.RecordAndSample {
+			got.WriteByte('1')
+		} else {
+			got.WriteByte('0')
+		}
+	}
+	assert.Equal(t, devnetSampledAtHalf, got.String())
+}
+
+// Without a network key, trace ids are random: different per height and never the derived ones.
+func TestNoNetworkKeyMeansRandomTraceIDs(t *testing.T) {
+	sr, tp := newRecorder()
+	c := NewConsensus(tp, "pitau-1", nil)
+	c.StartStep(1, 0, StepPropose)
+	c.EndHeight(1)
+	c.StartStep(1, 0, StepPropose)
+	c.EndHeight(1)
+	spans := sr.Ended()
+	require.Len(t, spans, 4)
+	a, b := spans[1].SpanContext().TraceID(), spans[3].SpanContext().TraceID()
+	assert.NotEqual(t, a, b)
+	assert.NotEqual(t, HeightTraceID(net, 1), a)
+	assert.NotEqual(t, HeightTraceID(net, 1), b)
 }
 
 func TestConfigFromEnv(t *testing.T) {

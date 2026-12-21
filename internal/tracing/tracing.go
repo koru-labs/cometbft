@@ -3,9 +3,9 @@
 // consensus makes. Export is configured with the standard OTEL_* environment
 // variables and is off when no OTLP endpoint is set.
 //
-// A height's trace id is derived from the network and the height (HeightTraceID),
-// so every node's spans for one height, and the application's spans if it
-// derives the same id, land in one trace.
+// A height's trace id is derived from the EVM genesis hash and the height
+// (HeightTraceID), so every node's spans for one height, and pitau's, which
+// derives the same id, land in one trace. They share no parent span.
 package tracing
 
 import (
@@ -45,7 +45,8 @@ const traceIDDomain = "pitau-trace/v1"
 
 // HeightTraceID returns the trace id of a height: the first 16 bytes of
 // SHA-256("pitau-trace/v1" || network || height as 8 bytes, big-endian), where
-// network is NetworkKey.
+// network is NetworkKey: the 32 raw bytes of the EVM genesis hash. Only trace
+// ids are derived; span ids stay random.
 func HeightTraceID(network []byte, height int64) trace.TraceID {
 	h := sha256.New()
 	h.Write([]byte(traceIDDomain))
@@ -58,20 +59,25 @@ func HeightTraceID(network []byte, height int64) trace.TraceID {
 	return id
 }
 
-// NetworkKey returns what a network's trace ids are derived from: the 32 bytes of
-// the genesis app_state's "evm_genesis_hash" (pitau's genesis binding, which the
-// application knows without CometBFT's chain id), or else the chain id.
-func NetworkKey(chainID string, appState json.RawMessage) []byte {
+// NetworkKey returns what a network's trace ids are derived from: the 32 raw
+// bytes of the genesis app_state's "evm_genesis_hash", pitau's genesis binding,
+// which pitau checks equals its own EVM genesis hash and derives the same ids
+// from. It accepts the hex with or without "0x" and in either case. Without a
+// parsable 32-byte hash it returns nil: CometBFT then uses random trace ids, which
+// do not link to pitau's spans.
+func NetworkKey(appState json.RawMessage) []byte {
 	var binding struct {
 		EVMGenesisHash string `json:"evm_genesis_hash"`
 	}
-	if len(appState) > 0 && json.Unmarshal(appState, &binding) == nil {
-		raw := strings.TrimPrefix(strings.TrimPrefix(binding.EVMGenesisHash, "0x"), "0X")
-		if b, err := hex.DecodeString(raw); err == nil && len(b) == 32 {
-			return b
-		}
+	if len(appState) == 0 || json.Unmarshal(appState, &binding) != nil {
+		return nil
 	}
-	return []byte(chainID)
+	raw := strings.TrimPrefix(strings.TrimPrefix(binding.EVMGenesisHash, "0x"), "0X")
+	b, err := hex.DecodeString(raw)
+	if err != nil || len(b) != 32 {
+		return nil
+	}
+	return b
 }
 
 // The OTLP transports.

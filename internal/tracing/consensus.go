@@ -46,7 +46,8 @@ type spanIDs struct {
 }
 
 // NewConsensus returns a tracker exporting to tp, or nil when tp is nil. Its
-// trace ids are derived from network (NetworkKey); chainID is an attribute.
+// trace ids are derived from network (NetworkKey), or random when network is
+// nil; chainID is an attribute.
 func NewConsensus(tp trace.TracerProvider, chainID string, network []byte) *Consensus {
 	if tp == nil {
 		return nil
@@ -66,7 +67,10 @@ func (c *Consensus) StartStep(height int64, round int32, step string) {
 		c.endHeightLocked()
 	}
 	if c.hSpan == nil {
-		ctx := withTraceID(context.Background(), HeightTraceID(c.network, height))
+		ctx := context.Background()
+		if c.network != nil {
+			ctx = withTraceID(ctx, HeightTraceID(c.network, height))
+		}
 		c.hCtx, c.hSpan = c.tracer.Start(ctx, "height",
 			trace.WithNewRoot(),
 			trace.WithAttributes(

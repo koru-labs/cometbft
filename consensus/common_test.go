@@ -24,6 +24,7 @@ import (
 	cfg "github.com/cometbft/cometbft/config"
 	cstypes "github.com/cometbft/cometbft/consensus/types"
 	"github.com/cometbft/cometbft/internal/test"
+	"github.com/cometbft/cometbft/internal/tracing"
 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
 	"github.com/cometbft/cometbft/libs/log"
 	cmtos "github.com/cometbft/cometbft/libs/os"
@@ -388,6 +389,9 @@ func newStateWithConfig(
 	return newStateWithConfigAndBlockStore(thisConfig, state, pv, app, blockDB)
 }
 
+// testTracing, when set, traces the states newStateWithConfigAndBlockStore makes.
+var testTracing *tracing.Consensus
+
 func newStateWithConfigAndBlockStore(
 	thisConfig *cfg.Config,
 	state sm.State,
@@ -430,8 +434,9 @@ func newStateWithConfigAndBlockStore(
 		panic(err)
 	}
 
-	blockExec := sm.NewBlockExecutor(stateStore, log.TestingLogger(), proxyAppConnCon, mempool, evpool, blockStore)
-	cs := NewState(thisConfig.Consensus, state, blockExec, blockStore, mempool, evpool)
+	blockExec := sm.NewBlockExecutor(stateStore, log.TestingLogger(), proxyAppConnCon, mempool, evpool, blockStore,
+		sm.BlockExecutorWithTracing(testTracing))
+	cs := NewState(thisConfig.Consensus, state, blockExec, blockStore, mempool, evpool, StateTracing(testTracing))
 	cs.SetLogger(log.TestingLogger().With("module", "consensus"))
 	cs.SetPrivValidator(pv)
 

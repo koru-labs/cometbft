@@ -62,6 +62,10 @@ linters:
             - github.com/multiformats/go-multiaddr
             - github.com/mr-tron/base58/base58
             - github.com/miekg/pkcs11
+            - go.opentelemetry.io/otel
+            # The standard library's go/ast etc.: listed again, as the go.opentelemetry.io entry hides
+            # them from $gostd in depguard's prefix matching.
+            - go/
         test:
           files:
             - $test
@@ -94,6 +98,10 @@ linters:
             - github.com/multiformats/go-multiaddr
             - github.com/mr-tron/base58/base58
             - github.com/miekg/pkcs11
+            - go.opentelemetry.io/otel
+            # The standard library's go/ast etc.: listed again, as the go.opentelemetry.io entry hides
+            # them from $gostd in depguard's prefix matching.
+            - go/
     dogsled:
       max-blank-identifiers: 3
     gosec:

@@ -9,6 +9,7 @@ import (
 
 	abci "github.com/cometbft/cometbft/abci/types"
 	cryptoenc "github.com/cometbft/cometbft/crypto/encoding"
+	"github.com/cometbft/cometbft/internal/tracing"
 	"github.com/cometbft/cometbft/libs/fail"
 	"github.com/cometbft/cometbft/libs/log"
 	"github.com/cometbft/cometbft/mempool"
@@ -54,6 +55,9 @@ type BlockExecutor struct {
 
 	// blockTimeTolerance is the maximum allowed difference between proposed block time and wall clock.
 	blockTimeTolerance time.Duration
+
+	// tracing exports the ABCI calls of the height being decided; nil traces nothing.
+	tracing *tracing.Consensus
 }
 
 type cachedValidators struct {
@@ -66,6 +70,14 @@ type BlockExecutorOption func(executor *BlockExecutor)
 func BlockExecutorWithMetrics(metrics *Metrics) BlockExecutorOption {
 	return func(blockExec *BlockExecutor) {
 		blockExec.metrics = metrics
+	}
+}
+
+// BlockExecutorWithTracing exports a span per ABCI call of the height being
+// decided, and adds the current span's ids to the executor's log lines.
+func BlockExecutorWithTracing(t *tracing.Consensus) BlockExecutorOption {
+	return func(blockExec *BlockExecutor) {
+		blockExec.tracing = t
 	}
 }
 
@@ -100,6 +112,7 @@ func NewBlockExecutor(
 	for _, option := range options {
 		option(res)
 	}
+	res.logger = tracing.Logger(res.logger, res.tracing)
 
 	return res
 }
@@ -150,6 +163,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	if err != nil {
 		return nil, err
 	}
+	ctx, endSpan := blockExec.tracing.ABCI(ctx, block.Height, "PrepareProposal")
 	rpp, err := blockExec.proxyApp.PrepareProposal(
 		ctx,
 		&abci.RequestPrepareProposal{
@@ -163,6 +177,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 			ProposerAddress:    block.ProposerAddress,
 		},
 	)
+	endSpan(err)
 	if err != nil {
 		// The App MUST ensure that only valid (and hence 'processable') transactions
 		// enter the mempool. Hence, at this point, we can't have any non-processable
@@ -187,7 +202,8 @@ func (blockExec *BlockExecutor) ProcessProposal(
 	block *types.Block,
 	state State,
 ) (bool, error) {
-	resp, err := blockExec.proxyApp.ProcessProposal(context.TODO(), &abci.RequestProcessProposal{
+	ctx, endSpan := blockExec.tracing.ABCI(context.TODO(), block.Height, "ProcessProposal")
+	resp, err := blockExec.proxyApp.ProcessProposal(ctx, &abci.RequestProcessProposal{
 		Hash:               block.Header.Hash(),
 		Height:             block.Height,
 		Time:               block.Time,
@@ -197,6 +213,7 @@ func (blockExec *BlockExecutor) ProcessProposal(
 		ProposerAddress:    block.ProposerAddress,
 		NextValidatorsHash: block.NextValidatorsHash,
 	})
+	endSpan(err)
 	if err != nil {
 		return false, err
 	}
@@ -287,7 +304,8 @@ func (blockExec *BlockExecutor) ApplyBlock(
 
 func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, block *types.Block) (State, error) {
 	startTime := time.Now().UnixNano()
-	abciResponse, err := blockExec.proxyApp.FinalizeBlock(context.TODO(), &abci.RequestFinalizeBlock{
+	ctx, endSpan := blockExec.tracing.ABCI(context.TODO(), block.Height, "FinalizeBlock")
+	abciResponse, err := blockExec.proxyApp.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{
 		Hash:               block.Hash(),
 		NextValidatorsHash: block.NextValidatorsHash,
 		ProposerAddress:    block.ProposerAddress,
@@ -297,6 +315,7 @@ func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, b
 		Misbehavior:        block.Evidence.Evidence.ToABCI(),
 		Txs:                block.Txs.ToSliceOfBytes(),
 	})
+	endSpan(err)
 	endTime := time.Now().UnixNano()
 	blockExec.metrics.BlockProcessingTime.Observe(float64(endTime-startTime) / 1000000)
 	if err != nil {
@@ -412,7 +431,9 @@ func (blockExec *BlockExecutor) ExtendVote(
 		ProposerAddress:    block.ProposerAddress,
 	}
 
+	ctx, endSpan := blockExec.tracing.ABCI(ctx, vote.Height, "ExtendVote")
 	resp, err := blockExec.proxyApp.ExtendVote(ctx, &req)
+	endSpan(err)
 	if err != nil {
 		panic(fmt.Errorf("ExtendVote call failed: %w", err))
 	}
@@ -427,7 +448,9 @@ func (blockExec *BlockExecutor) VerifyVoteExtension(ctx context.Context, vote *t
 		VoteExtension:    vote.Extension,
 	}
 
+	ctx, endSpan := blockExec.tracing.ABCI(ctx, vote.Height, "VerifyVoteExtension")
 	resp, err := blockExec.proxyApp.VerifyVoteExtension(ctx, &req)
+	endSpan(err)
 	if err != nil {
 		panic(fmt.Errorf("VerifyVoteExtension call failed: %w", err))
 	}
@@ -470,7 +493,9 @@ func (blockExec *BlockExecutor) Commit(
 	}
 
 	// Commit block, get hash back
-	res, err := blockExec.proxyApp.Commit(context.TODO())
+	ctx, endSpan := blockExec.tracing.ABCI(context.TODO(), block.Height, "Commit")
+	res, err := blockExec.proxyApp.Commit(ctx)
+	endSpan(err)
 	if err != nil {
 		unlockMempool()
 		blockExec.logger.Error("client error during proxyAppConn.CommitSync", "err", err)

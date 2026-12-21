@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/cosmos/gogoproto/proto"
+	"go.opentelemetry.io/otel/attribute"
 
 	cfg "github.com/cometbft/cometbft/config"
 	cstypes "github.com/cometbft/cometbft/consensus/types"
 	"github.com/cometbft/cometbft/crypto"
+	"github.com/cometbft/cometbft/internal/tracing"
 	cmtevents "github.com/cometbft/cometbft/libs/events"
 	"github.com/cometbft/cometbft/libs/fail"
 	cmtjson "github.com/cometbft/cometbft/libs/json"
@@ -115,6 +117,9 @@ type State struct {
 	replayMode   bool // so we don't log signing errors during replay
 	doWALCatchup bool // determines if we even try to do the catchup
 
+	// tracing exports the spans of the height being decided; nil traces nothing.
+	tracing *tracing.Consensus
+
 	// for tests where we want to limit the number of transitions the state makes
 	nSteps int
 
@@ -199,7 +204,7 @@ func NewState(
 
 // SetLogger implements Service.
 func (cs *State) SetLogger(l log.Logger) {
-	cs.Logger = l
+	cs.Logger = tracing.Logger(l, cs.tracing)
 	cs.timeoutTicker.SetLogger(l)
 }
 
@@ -212,6 +217,22 @@ func (cs *State) SetEventBus(b *types.EventBus) {
 // StateMetrics sets the metrics.
 func StateMetrics(metrics *Metrics) StateOption {
 	return func(cs *State) { cs.metrics = metrics }
+}
+
+// StateTracing exports a `height` span per height and a span per round step,
+// and adds the current span's ids to the consensus log lines. Set it before
+// SetLogger.
+func StateTracing(t *tracing.Consensus) StateOption {
+	return func(cs *State) { cs.tracing = t }
+}
+
+// tracer returns the tracker of the spans, or nil while replaying the WAL: a
+// replayed step is not consensus work.
+func (cs *State) tracer() *tracing.Consensus {
+	if cs.replayMode {
+		return nil
+	}
+	return cs.tracing
 }
 
 // OfflineStateSyncHeight indicates the height at which the node
@@ -1186,6 +1207,7 @@ func (cs *State) enterPropose(height int64, round int32) {
 	}
 
 	logger.Debug("entering propose step", "current", log.NewLazySprintf("%v/%v/%v", cs.Height, cs.Round, cs.Step))
+	cs.tracer().StartStep(height, round, tracing.StepPropose)
 
 	defer func() {
 		// Done enterPropose:
@@ -1364,6 +1386,8 @@ func (cs *State) enterPrevote(height int64, round int32) {
 		return
 	}
 
+	cs.tracer().StartStep(height, round, tracing.StepPrevote)
+
 	defer func() {
 		// Done enterPrevote:
 		cs.updateRoundStep(round, cstypes.RoundStepPrevote)
@@ -1488,6 +1512,7 @@ func (cs *State) enterPrecommit(height int64, round int32) {
 	}
 
 	logger.Debug("entering precommit step", "current", log.NewLazySprintf("%v/%v/%v", cs.Height, cs.Round, cs.Step))
+	cs.tracer().StartStep(height, round, tracing.StepPrecommit)
 
 	defer func() {
 		// Done enterPrecommit:
@@ -1642,6 +1667,7 @@ func (cs *State) enterCommit(height int64, commitRound int32) {
 	}
 
 	logger.Debug("entering commit step", "current", log.NewLazySprintf("%v/%v/%v", cs.Height, cs.Round, cs.Step))
+	cs.tracer().StartStep(height, commitRound, tracing.StepCommit)
 
 	defer func() {
 		// Done enterCommit:
@@ -1825,6 +1851,7 @@ func (cs *State) finalizeCommit(height int64) {
 
 	// must be called before we update state
 	cs.recordMetrics(height, block)
+	cs.endHeightSpan(height, block)
 
 	// NewHeightStep!
 	cs.updateToState(stateCopy)
@@ -1844,6 +1871,22 @@ func (cs *State) finalizeCommit(height int64) {
 	// * cs.Height has been increment to height+1
 	// * cs.Step is now cstypes.RoundStepNewHeight
 	// * cs.StartTime is set to when we will start round0.
+}
+
+// endHeightSpan ends the spans of a committed height, with its rounds, its
+// transactions and whether this node proposed it.
+func (cs *State) endHeightSpan(height int64, block *types.Block) {
+	t := cs.tracer()
+	if t == nil {
+		return
+	}
+	proposer := cs.privValidatorPubKey != nil && bytes.Equal(block.ProposerAddress, cs.privValidatorPubKey.Address())
+	t.EndHeight(height,
+		attribute.Int64("rounds", int64(cs.CommitRound)+1),
+		attribute.Int("txs", len(block.Txs)),
+		attribute.Bool("proposer", proposer),
+		attribute.String("block_hash", block.Hash().String()),
+	)
 }
 
 func (cs *State) recordMetrics(height int64, block *types.Block) {

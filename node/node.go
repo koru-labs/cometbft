@@ -18,6 +18,7 @@ import (
 	cfg "github.com/cometbft/cometbft/config"
 	cs "github.com/cometbft/cometbft/consensus"
 	"github.com/cometbft/cometbft/evidence"
+	"github.com/cometbft/cometbft/internal/tracing"
 	"github.com/cometbft/cometbft/light"
 
 	"github.com/cometbft/cometbft/libs/log"
@@ -82,7 +83,10 @@ type Node struct {
 	indexerService    *txindex.IndexerService
 	prometheusSrv     *http.Server
 	pprofSrv          *http.Server
-	pprofLn           net.Listener
+
+	// tracingShutdown flushes and stops the OpenTelemetry span export.
+	tracingShutdown func(context.Context) error
+	pprofLn         net.Listener
 }
 
 type waitSyncReactor interface {
@@ -421,6 +425,14 @@ func NewNodeWithContext(
 		return nil, err
 	}
 
+	// OpenTelemetry spans of the consensus work, exported when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+	tracerProvider, tracingShutdown, err := tracing.Setup(ctx, logger.With("module", "tracing"), config.Moniker)
+	if err != nil {
+		return nil, err
+	}
+	consensusTracing := tracing.NewConsensus(tracerProvider, state.ChainID,
+		tracing.NetworkKey(genDoc.ChainID, genDoc.AppState))
+
 	// make block executor for consensus and blocksync reactors to execute blocks
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
@@ -431,6 +443,7 @@ func NewNodeWithContext(
 		blockStore,
 		sm.BlockExecutorWithMetrics(smMetrics),
 		sm.BlockExecutorWithBlockTimeTolerance(config.Consensus.BlockTimeTolerance),
+		sm.BlockExecutorWithTracing(consensusTracing),
 	)
 
 	offlineStateSyncHeight := int64(0)
@@ -459,6 +472,7 @@ func NewNodeWithContext(
 	consensusReactor, consensusState := createConsensusReactor(
 		config, state, blockExec, blockStore, mempool, evidencePool,
 		privValidator, csMetrics, consensusWaitForSync, eventBus, consensusLogger, offlineStateSyncHeight,
+		consensusTracing,
 	)
 
 	err = stateStore.SetOfflineStateSyncHeight(0)
@@ -579,9 +593,10 @@ func NewNodeWithContext(
 	}
 
 	node := &Node{
-		config:        config,
-		genesisDoc:    genDoc,
-		privValidator: privValidator,
+		tracingShutdown: tracingShutdown,
+		config:          config,
+		genesisDoc:      genDoc,
+		privValidator:   privValidator,
 
 		transport: transport,
 		sw:        sw,
@@ -811,6 +826,14 @@ func (n *Node) OnStop() {
 		if err := n.EvidencePool().Close(); err != nil {
 			n.Logger.Error("problem closing evidencestore", "err", err)
 		}
+	}
+	if n.tracingShutdown != nil {
+		// Flush the spans still queued, but never hold the stop up for long.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := n.tracingShutdown(ctx); err != nil {
+			n.Logger.Error("problem flushing OpenTelemetry spans", "err", err)
+		}
+		cancel()
 	}
 }
 

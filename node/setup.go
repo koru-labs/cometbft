@@ -19,6 +19,7 @@ import (
 	cs "github.com/cometbft/cometbft/consensus"
 	"github.com/cometbft/cometbft/crypto"
 	"github.com/cometbft/cometbft/evidence"
+	"github.com/cometbft/cometbft/internal/tracing"
 	"github.com/cometbft/cometbft/statesync"
 
 	cmtjson "github.com/cometbft/cometbft/libs/json"
@@ -337,6 +338,7 @@ func createConsensusReactor(
 	eventBus *types.EventBus,
 	logger log.Logger,
 	offlineStateSyncHeight int64,
+	consensusTracing *tracing.Consensus,
 ) (*cs.Reactor, *cs.State) {
 	consensusState := cs.NewState(
 		config.Consensus,
@@ -347,6 +349,7 @@ func createConsensusReactor(
 		evidencePool,
 		cs.StateMetrics(csMetrics),
 		cs.OfflineStateSyncHeight(offlineStateSyncHeight),
+		cs.StateTracing(consensusTracing),
 	)
 	consensusState.SetLogger(logger)
 	if privValidator != nil {

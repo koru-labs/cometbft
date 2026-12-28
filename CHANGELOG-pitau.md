@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/koru-labs/cometbft/compare/pitau-v0.1.1...pitau-v0.2.0) (2026-12-28)
+
+
+### Features
+
+* derive trace ids only from app_state.evm_genesis_hash ([d27af49](https://github.com/koru-labs/cometbft/commit/d27af49dd7d04e197fbbeacd8a45e47312054625))
+* export consensus spans over OpenTelemetry ([eaa2a45](https://github.com/koru-labs/cometbft/commit/eaa2a45b41037e735f6559a51efb28db052682e5))
+* export consensus spans over OpenTelemetry ([a6d7a93](https://github.com/koru-labs/cometbft/commit/a6d7a93b08b1c7cee78c090d716d166e17ce75f3))
+
+
+### Bug Fixes
+
+* **lint:** allow the standard library's go/ packages beside go.opentelemetry.io ([1478f4d](https://github.com/koru-labs/cometbft/commit/1478f4d0a4bdb9a217645301971696340742f203))
+
 ## [0.1.1](https://github.com/koru-labs/cometbft/compare/pitau-v0.1.0...pitau-v0.1.1) (2026-12-15)
 
 
